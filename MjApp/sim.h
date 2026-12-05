@@ -209,9 +209,9 @@ public:
     // A free joint is required to move gripper freely around the scene
     // A mocap can be added if it needs to be control dynamically, instead of just teleportation
     mjsJoint *gripper_base_joint = mjs_addJoint(gripper_base_spec, nullptr);
-    mjs_setString(gripper_base_joint->name, GRIPPER_BASE_FREEJOINT_NAME.c_str());
+    mjs_setName(gripper_base_joint->element, GRIPPER_BASE_FREEJOINT_NAME.c_str());
     gripper_base_joint->type = mjJNT_FREE;
-    gripper_base_joint->align = false;
+    gripper_base_joint->align = mjALIGNFREE_FALSE;
     // Disable gripper collision to avoid physical disturbance to scene upon overlapping check
     mj_app::SetBodyTreeCollisionEnabled(gripper_base_spec, false);
     // Enable gravity compensation for [gripper]
@@ -220,7 +220,7 @@ public:
     // 2- [TARGET OBJECT]
     // NOTE: FIRST, OBJ MUST BE SPAWNED AT THE ORIGIN FOR [LOCAL_GRASPS] TO BE POST_PROCESSED
     mjsBody *target_obj = mjs_addBody(world_body, nullptr);
-    mjs_setString(target_obj->name, OBJECT_NAME.c_str());
+    mjs_setName(target_obj->element, OBJECT_NAME.c_str());
     memcpy(target_obj->pos, mj_app::POSITION_ZERO, sizeof(target_obj->pos));
     memcpy(target_obj->quat, mj_app::QUAT_IDENTITY, sizeof(target_obj->quat));
     target_obj->mocap = false;
@@ -233,7 +233,7 @@ public:
       mjs_setString(obj_mesh->file, mesh_path.filename().c_str());
       mjsGeom *obj_mesh_geom = mjs_addGeom(target_obj, nullptr);
       mjs_setString(obj_mesh_geom->meshname, mesh_name.c_str());
-      mjs_setString(obj_mesh_geom->name, mesh_name.c_str());
+      mjs_setName(obj_mesh_geom->element, mesh_name.c_str());
       obj_mesh_geom->type = mjGEOM_MESH;
       // Disable collision to avoid physical disturbance upon overlapping check with the gripper
       obj_mesh_geom->contype = 0;
@@ -244,9 +244,9 @@ public:
 
       // Free joint
       mjsJoint *target_obj_base_joint = mjs_addJoint(target_obj, nullptr);
-      mjs_setString(target_obj_base_joint->name, OBJECT_FREEJOINT_NAME.c_str());
+      mjs_setName(target_obj_base_joint->element, OBJECT_FREEJOINT_NAME.c_str());
       target_obj_base_joint->type = mjJNT_FREE;
-      target_obj_base_joint->align = false;
+      target_obj_base_joint->align = mjALIGNFREE_FALSE;
 
       // Gravity compensation
       if (target_obj_base_joint) {

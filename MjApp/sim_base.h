@@ -18,6 +18,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <condition_variable>
 #include <memory>
 #include <mutex>
@@ -32,6 +33,7 @@
 
 // MuJoCo
 #include <mujoco/mujoco.h>
+#include <mujoco/mjvisualize.h>
 #include <platform_ui_adapter.h>
 
 #define MJGRASPLOCOMO_VISUAL_DEBUG (1)
@@ -139,12 +141,8 @@ public:
   std::vector<mjtNum> ctrl_;
   std::vector<mjtNum> ctrl_prev_;
 
-  mjvSceneState scnstate_;
-  mjOption mjopt_prev_;
   mjvOption opt_prev_;
   mjvCamera cam_prev_;
-
-  int warn_vgeomfull_prev_;
 
   // pending GUI-driven actions, to be applied at the next call to Sync
   struct {

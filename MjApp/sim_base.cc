@@ -18,7 +18,6 @@
 #include "sim_base.h"
 
 #include <array_safety.h>
-#include <mujoco/mjxmacro.h>
 #include <mujoco/mujoco.h>
 #include <platform_ui_adapter.h>
 
@@ -294,7 +293,7 @@ void UpdateProfiler(mj_app::SimulateBase* sim, const mjModel* m, const mjData* d
   memset(sim->figcost.linepnt, 0, mjMAXLINE * sizeof(int));
 
   // number of islands that have diagnostics
-  int nisland = mjMIN(d->solver_nisland, mjNISLAND);
+  int nisland = mjMAX(1, mjMIN(d->nisland, mjNISLAND));
 
   // iterate over islands
   for (int k = 0; k < nisland; k++) {
@@ -324,7 +323,7 @@ void UpdateProfiler(mj_app::SimulateBase* sim, const mjModel* m, const mjData* d
       sim->figconstraint.linedata[start + 4][2 * i] = i;
 
       // y
-      int nefc = nisland == 1 ? d->nefc : d->island_efcnum[k];
+      int nefc = d->nisland == 0 ? d->nefc : d->island_nefc[k];
       sim->figconstraint.linedata[start + 0][2 * i + 1] = nefc;
       const mjSolverStat* stat = d->solver + k * mjNSOLVER + i;
       sim->figconstraint.linedata[start + 1][2 * i + 1] = stat->nactive;
@@ -543,7 +542,7 @@ void UpdateInfoText(mj_app::SimulateBase* sim, const mjModel* m, const mjData* d
   char tmp[20];
 
   // number of islands with statistics
-  int nisland = mjMIN(d->solver_nisland, mjNISLAND);
+  int nisland = mjMAX(1, mjMIN(d->nisland, mjNISLAND));
 
   // compute solver error (maximum over islands)
   mjtNum solerr = 0;
@@ -600,7 +599,7 @@ void UpdateInfoText(mj_app::SimulateBase* sim, const mjModel* m, const mjData* d
     }
 
     // add islands if enabled
-    if (mjENABLED(mjENBL_ISLAND)) {
+    if ((m->opt.disableflags & mjDSBL_ISLAND) == 0) {
       mju::sprintf_arr(tmp, "\n%d", d->nisland);
       mju::strcat_arr(content, tmp);
       mju::strcat_arr(title, "\nIslands");
@@ -608,40 +607,63 @@ void UpdateInfoText(mj_app::SimulateBase* sim, const mjModel* m, const mjData* d
   }
 }
 
-// sprintf forwarding, to avoid compiler warning in x-macro
-void PrintField(char (&str)[mjMAXUINAME], void* ptr) {
-  mju::sprintf_arr(str, "%g", *static_cast<mjtNum*>(ptr));
+// Print a watched mjData scalar.
+void PrintField(char (&str)[mjMAXUINAME], const mjtNum* ptr) {
+  mju::sprintf_arr(str, "%g", *ptr);
 }
 
 // update watch
 void UpdateWatch(mj_app::SimulateBase* sim, const mjModel* m, const mjData* d) {
-  // clear
-  sim->ui0.sect[SECT_WATCH].item[2].multi.nelem = 1;
-  mju::strcpy_arr(sim->ui0.sect[SECT_WATCH].item[2].multi.name[0], "invalid field");
+  auto invalid = [&]() {
+    sim->ui0.sect[SECT_WATCH].item[2].multi.nelem = 1;
+    mju::strcpy_arr(sim->ui0.sect[SECT_WATCH].item[2].multi.name[0], "invalid field");
+  };
+  auto display = [&](const mjtNum* values, int count) {
+    if (sim->index < 0 || sim->index >= count) {
+      mju::strcpy_arr(sim->ui0.sect[SECT_WATCH].item[2].multi.name[0], "invalid index");
+    } else {
+      PrintField(sim->ui0.sect[SECT_WATCH].item[2].multi.name[0], values + sim->index);
+    }
+  };
 
-  // prepare symbols needed by xmacro
-  MJDATA_POINTERS_PREAMBLE(m);
-
-  // find specified field in mjData arrays, update value
-#define X(TYPE, NAME, NR, NC)                                                            \
-  if (!mju::strcmp_arr(#NAME, sim->field) && !mju::strcmp_arr(#TYPE, "mjtNum")) {        \
-    if (sim->index >= 0 && sim->index < m->NR * NC) {                                    \
-      PrintField(sim->ui0.sect[SECT_WATCH].item[2].multi.name[0], d->NAME + sim->index); \
-    } else {                                                                             \
-      mju::strcpy_arr(sim->ui0.sect[SECT_WATCH].item[2].multi.name[0], "invalid index"); \
-    }                                                                                    \
-    return;                                                                              \
+  invalid();
+  // Common numerical mjData arrays. Extend this list if additional fields
+  // are needed in the Watch panel.
+#define WATCH_FIELD(name, count)                  \
+  if (!mju::strcmp_arr(#name, sim->field)) {      \
+    display(d->name, count);                      \
+    return;                                       \
   }
+  WATCH_FIELD(qpos, m->nq)
+  WATCH_FIELD(qvel, m->nv)
+  WATCH_FIELD(qacc, m->nv)
+  WATCH_FIELD(qacc_warmstart, m->nv)
+  WATCH_FIELD(ctrl, m->nu)
+  WATCH_FIELD(act, m->na)
+  WATCH_FIELD(act_dot, m->na)
+  WATCH_FIELD(qfrc_applied, m->nv)
+  WATCH_FIELD(qfrc_constraint, m->nv)
+  WATCH_FIELD(qfrc_actuator, m->nv)
+  WATCH_FIELD(qfrc_bias, m->nv)
+  WATCH_FIELD(qfrc_passive, m->nv)
+  WATCH_FIELD(qfrc_smooth, m->nv)
+  WATCH_FIELD(xfrc_applied, 6 * m->nbody)
+  WATCH_FIELD(mocap_pos, 3 * m->nmocap)
+  WATCH_FIELD(mocap_quat, 4 * m->nmocap)
+  WATCH_FIELD(sensordata, m->nsensordata)
+  WATCH_FIELD(efc_force, d->nefc)
+#undef WATCH_FIELD
 
-  MJDATA_POINTERS
-#undef X
+  if (!mju::strcmp_arr("time", sim->field)) {
+    display(&d->time, 1);
+  }
 }
 
 //---------------------------------- UI construction -----------------------------------------------
 
 // make physics section of UI
 void MakePhysicsSection(mj_app::SimulateBase* sim, int oldstate) {
-  mjOption* opt = sim->is_passive_ ? &sim->scnstate_.model.opt : &sim->m_->opt;
+  mjOption* opt = &sim->m_->opt;
   mjuiDef defPhysics[] = {
       {mjITEM_SECTION, "Physics", oldstate, nullptr, "AP"},
       {mjITEM_SELECT, "Integrator", 2, &(opt->integrator), "Euler\nRK4\nimplicit\nimplicitfast"},
@@ -658,7 +680,6 @@ void MakePhysicsSection(mj_app::SimulateBase* sim, int oldstate) {
       {mjITEM_EDITNUM, "Noslip Tol", 2, &(opt->noslip_tolerance), "1 0 1"},
       {mjITEM_EDITINT, "CCD Iter", 2, &(opt->ccd_iterations), "1 0 1000"},
       {mjITEM_EDITNUM, "CCD Tol", 2, &(opt->ccd_tolerance), "1 0 1"},
-      {mjITEM_EDITNUM, "API Rate", 2, &(opt->apirate), "1 0 1000"},
       {mjITEM_EDITINT, "SDF Iter", 2, &(opt->sdf_iterations), "1 1 20"},
       {mjITEM_EDITINT, "SDF Init", 2, &(opt->sdf_initpoints), "1 1 100"},
       {mjITEM_SEPARATOR, "Physical Parameters", mjPRESERVE},
@@ -799,8 +820,8 @@ void MakeRenderingSection(mj_app::SimulateBase* sim, const mjModel* m, int oldst
 
 // make visualization section of UI
 void MakeVisualizationSection(mj_app::SimulateBase* sim, const mjModel* m, int oldstate) {
-  mjStatistic* stat = sim->is_passive_ ? &sim->scnstate_.model.stat : &sim->m_->stat;
-  mjVisual* vis = sim->is_passive_ ? &sim->scnstate_.model.vis : &sim->m_->vis;
+  mjStatistic* stat = &sim->m_->stat;
+  mjVisual* vis = &sim->m_->vis;
 
   mjuiDef defVisualization[] = {
       {mjITEM_SECTION, "Visualization", oldstate, nullptr, "AV"},
@@ -1210,7 +1231,7 @@ int UiPredicate(int category, void* userdata) {
       return sim->m_ || sim->is_passive_;
 
     case 3:  // require model and nkey
-      return (sim->m_ || sim->is_passive_) && sim->nkey_;
+      return (sim->m_ && sim->d_) && sim->nkey_;
 
     case 4:  // require model and paused
       return sim->m_ && !sim->run;
@@ -1364,7 +1385,7 @@ void UiEvent(mjuiState* state) {
 
     // physics section
     else if (it && it->sectionid == SECT_PHYSICS && sim->m_) {
-      mjOption* opt = sim->is_passive_ ? &sim->scnstate_.model.opt : &sim->m_->opt;
+      mjOption* opt = &sim->m_->opt;
 
       // update disable flags in mjOption
       opt->disableflags = 0;
@@ -1533,7 +1554,7 @@ void UiEvent(mjuiState* state) {
         break;
 
       case mjKEY_PAGE_UP:  // select parent body
-        if ((sim->m_ || sim->is_passive_) && sim->pert.select > 0) {
+        if ((sim->m_ && sim->d_) && sim->pert.select > 0) {
           sim->pert.select = sim->body_parentid_[sim->pert.select];
           sim->pert.flexselect = -1;
           sim->pert.skinselect = -1;
@@ -1561,7 +1582,7 @@ void UiEvent(mjuiState* state) {
         break;
 
       case '[':  // cycle down fixed cameras
-        if ((sim->m_ || sim->is_passive_) && sim->ncam_) {
+        if ((sim->m_ && sim->d_) && sim->ncam_) {
           sim->cam.type = mjCAMERA_FIXED;
           // camera = {0 or 1} are reserved for the free and tracking cameras
           if (sim->camera <= 2) {
@@ -1575,14 +1596,14 @@ void UiEvent(mjuiState* state) {
         break;
 
       case mjKEY_F6:  // cycle frame visualisation
-        if (sim->m_ || sim->is_passive_) {
+        if (sim->m_ && sim->d_) {
           sim->opt.frame = (sim->opt.frame + 1) % mjNFRAME;
           mjui0_update_section(sim, SECT_RENDERING);
         }
         break;
 
       case mjKEY_F7:  // cycle label visualisation
-        if (sim->m_ || sim->is_passive_) {
+        if (sim->m_ && sim->d_) {
           sim->opt.label = (sim->opt.label + 1) % mjNLABEL;
           mjui0_update_section(sim, SECT_RENDERING);
         }
@@ -1630,11 +1651,10 @@ void UiEvent(mjuiState* state) {
   // 3D scroll
   if (state->type == mjEVENT_SCROLL && state->mouserect == 3) {
     // emulate vertical mouse motion = 2% of window height
-    if (sim->m_ && !sim->is_passive_) {
-      mjv_moveCamera(sim->m_, mjMOUSE_ZOOM, 0, -zoom_increment * state->sy, &sim->scn, &sim->cam);
-    } else {
-      mjv_moveCameraFromState(&sim->scnstate_, mjMOUSE_ZOOM, 0, -zoom_increment * state->sy, &sim->scn,
-                              &sim->cam);
+    if (sim->m_) {
+      if (sim->m_) {
+        mjv_moveCamera(sim->m_, mjMOUSE_ZOOM, 0, -zoom_increment * state->sy, &sim->cam);
+      }
     }
     return;
   }
@@ -1643,7 +1663,7 @@ void UiEvent(mjuiState* state) {
   if (state->type == mjEVENT_PRESS && state->mouserect == 3) {
     // set perturbation
     int newperturb = 0;
-    if (state->control && sim->pert.select > 0 && (sim->m_ || sim->is_passive_)) {
+    if (state->control && sim->pert.select > 0 && (sim->m_ && sim->d_)) {
       // right: translate;  left: rotate
       if (state->right) {
         newperturb = mjPERT_TRANSLATE;
@@ -1656,7 +1676,7 @@ void UiEvent(mjuiState* state) {
     }
 
     // handle double-click
-    if (state->doubleclick && (sim->m_ || sim->is_passive_)) {
+    if (state->doubleclick && (sim->m_ && sim->d_)) {
       sim->pending_.select = true;
       std::memcpy(&sim->pending_.select_state, state, sizeof(sim->pending_.select_state));
 
@@ -1669,7 +1689,7 @@ void UiEvent(mjuiState* state) {
   }
 
   // 3D release
-  if (state->type == mjEVENT_RELEASE && state->dragrect == 3 && (sim->m_ || sim->is_passive_)) {
+  if (state->type == mjEVENT_RELEASE && state->dragrect == 3 && (sim->m_ && sim->d_)) {
     // stop perturbation
     sim->pert.active = 0;
     sim->pending_.newperturb = 0;
@@ -1677,7 +1697,7 @@ void UiEvent(mjuiState* state) {
   }
 
   // 3D move
-  if (state->type == mjEVENT_MOVE && state->dragrect == 3 && (sim->m_ || sim->is_passive_)) {
+  if (state->type == mjEVENT_MOVE && state->dragrect == 3 && (sim->m_ && sim->d_)) {
     // determine action based on mouse button
     mjtMouse action;
     if (state->right) {
@@ -1691,19 +1711,13 @@ void UiEvent(mjuiState* state) {
     // move perturb or camera
     mjrRect r = state->rect[3];
     if (sim->pert.active) {
-      if (!sim->is_passive_) {
-        mjv_movePerturb(sim->m_, sim->d_, action, state->dx / r.height, -state->dy / r.height, &sim->scn,
-                        &sim->pert);
-      } else {
-        mjv_movePerturbFromState(&sim->scnstate_, action, state->dx / r.height, -state->dy / r.height,
-                                 &sim->scn, &sim->pert);
+      if (sim->m_ && sim->d_) {
+        mjv_movePerturb(sim->m_, sim->d_, action, state->dx / r.height, -state->dy / r.height,
+                        &sim->scn, &sim->pert);
       }
     } else {
-      if (!sim->is_passive_) {
-        mjv_moveCamera(sim->m_, action, state->dx / r.height, -state->dy / r.height, &sim->scn, &sim->cam);
-      } else {
-        mjv_moveCameraFromState(&sim->scnstate_, action, state->dx / r.height, -state->dy / r.height,
-                                &sim->scn, &sim->cam);
+      if (sim->m_) {
+        mjv_moveCamera(sim->m_, action, state->dx / r.height, -state->dy / r.height, &sim->cam);
       }
     }
     return;
@@ -1734,7 +1748,6 @@ SimulateBase::SimulateBase(std::unique_ptr<mujoco::PlatformUIAdapter> platform_u
       platform_ui(std::move(platform_ui)),
       uistate(this->platform_ui->state()) {
   mjv_defaultScene(&scn);
-  mjv_defaultSceneState(&scnstate_);
 }
 
 // synchronize model and data
@@ -1820,50 +1833,6 @@ void SimulateBase::Sync() {
   }
 #endif
 
-  if (is_passive_) {
-    // synchronize m_->opt with changes made via the UI
-#define X(name)                                                  \
-  if (IsDifferent(scnstate_.model.opt.name, mjopt_prev_.name)) { \
-    pending_.ui_update_physics = true;                           \
-    Copy(m_->opt.name, scnstate_.model.opt.name);                \
-  }
-
-    X(timestep);
-    X(apirate);
-    X(impratio);
-    X(tolerance);
-    X(noslip_tolerance);
-    X(ccd_tolerance);
-    X(gravity);
-    X(wind);
-    X(magnetic);
-    X(density);
-    X(viscosity);
-    X(o_margin);
-    X(o_solref);
-    X(o_solimp);
-    X(o_friction);
-    X(integrator);
-    X(cone);
-    X(jacobian);
-    X(solver);
-    X(iterations);
-    X(noslip_iterations);
-    X(ccd_iterations);
-    X(disableflags);
-    X(enableflags);
-    X(disableactuator);
-    X(sdf_initpoints);
-    X(sdf_iterations);
-
-#undef X
-
-    // synchronize number of mjWARN_VGEOMFULL warnings
-    if (scnstate_.data.warning[mjWARN_VGEOMFULL].number > warn_vgeomfull_prev_) {
-      d_->warning[mjWARN_VGEOMFULL].number +=
-          scnstate_.data.warning[mjWARN_VGEOMFULL].number - warn_vgeomfull_prev_;
-    }
-  }
 
   if (pending_.save_xml) {
     char err[200];
@@ -2010,28 +1979,26 @@ void SimulateBase::Sync() {
     pending_.select = false;
   }
 
-  // update scene
-  if (!is_passive_) {
-    mjv_updateScene(m_, d_, &this->opt, &this->pert, &this->cam, mjCAT_ALL, &this->scn);
-  } else {
-    mjv_updateSceneState(m_, d_, &this->opt, &scnstate_);
+  // Update the abstract scene from the live model/data. Sync holds mtx, so
+  // passive callers can safely synchronize their state here before rendering.
+  mjv_updateScene(m_, d_, &this->opt, &this->pert, &this->cam, mjCAT_ALL, &this->scn);
 
-    // append geoms from user_scn to scnstate_ scratch space
+  if (is_passive_) {
+    // Append user-defined visualization geoms to the scene.
     if (user_scn) {
       int ngeom = user_scn->ngeom;
-      int maxgeom = scnstate_.scratch.maxgeom - scnstate_.scratch.ngeom;
+      int maxgeom = scn.maxgeom - scn.ngeom;
       if (ngeom > maxgeom) {
-        mj_warning(d_, mjWARN_VGEOMFULL, scnstate_.scratch.maxgeom);
+        std::printf("Overloading geoms %d %d", ngeom, maxgeom);
         ngeom = maxgeom;
       }
       if (ngeom > 0) {
-        std::memcpy(scnstate_.scratch.geoms + scnstate_.scratch.ngeom, user_scn->geoms,
-                    sizeof(mjvGeom) * ngeom);
-        scnstate_.scratch.ngeom += ngeom;
+        std::memcpy(scn.geoms + scn.ngeom, user_scn->geoms, sizeof(mjvGeom) * ngeom);
+        scn.ngeom += ngeom;
       }
     }
 
-    // pick up rendering flags changed via user_scn
+    // Pick up rendering flags changed via user_scn.
     if (user_scn) {
       for (int i = 0; i < mjNRNDFLAG; ++i) {
         if (user_scn->flags[i] != user_scn_flags_prev_[i]) {
@@ -2042,9 +2009,6 @@ void SimulateBase::Sync() {
       Copy(user_scn->flags, scn.flags);
       Copy(user_scn_flags_prev_, user_scn->flags);
     }
-
-    mjopt_prev_ = scnstate_.model.opt;
-    warn_vgeomfull_prev_ = scnstate_.data.warning[mjWARN_VGEOMFULL].number;
   }
 
   // update settings
@@ -2221,11 +2185,8 @@ void SimulateBase::LoadOnRenderThread() {
   // re-create scene and context
   mjv_makeScene(this->m_, &this->scn, kMaxGeom);
   if (this->is_passive_) {
-    mjopt_prev_ = m_->opt;
     opt_prev_ = opt;
     cam_prev_ = cam;
-    warn_vgeomfull_prev_ = d_->warning[mjWARN_VGEOMFULL].number;
-    mjv_makeSceneState(this->m_, this->d_, &this->scnstate_, kMaxGeom);
   }
 
   this->platform_ui->RefreshMjrContext(this->m_, 50 * (this->font + 1));
@@ -2255,11 +2216,7 @@ void SimulateBase::LoadOnRenderThread() {
   }
 
   // update scene
-  if (!is_passive_) {
-    mjv_updateScene(this->m_, this->d_, &this->opt, &this->pert, &this->cam, mjCAT_ALL, &this->scn);
-  } else {
-    mjv_updateSceneState(this->m_, this->d_, &this->opt, &this->scnstate_);
-  }
+  mjv_updateScene(this->m_, this->d_, &this->opt, &this->pert, &this->cam, mjCAT_ALL, &this->scn);
 
   // set window title to model name
   if (this->m_->names) {
@@ -2674,9 +2631,6 @@ void SimulateBase::RenderLoop() {
       // update scene, doing a full sync if in fully managed mode
       if (!this->is_passive_) {
         Sync();
-      } else {
-        scnstate_.data.warning[mjWARN_VGEOMFULL].number +=
-            mjv_updateSceneFromState(&scnstate_, &this->opt, &this->pert, &this->cam, mjCAT_ALL, &this->scn);
       }
     }  // MutexLock (unblocks simulation thread)
 
@@ -2696,9 +2650,6 @@ void SimulateBase::RenderLoop() {
 
   const MutexLock lock(this->mtx);
   mjv_freeScene(&this->scn);
-  if (is_passive_) {
-    mjv_freeSceneState(&scnstate_);
-  }
 
   this->exitrequest.store(2);
 }
